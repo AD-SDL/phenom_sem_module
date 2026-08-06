@@ -3,6 +3,8 @@
 from typing import Annotated, ClassVar, Optional
 from pathlib import Path
 import time
+from datetime import datetime
+import traceback
 
 from madsci.common.types.admin_command_types import AdminCommandResponse
 from madsci.common.types.node_types import (
@@ -46,12 +48,16 @@ class PhenomNode(RestNode):
     config: PhenomNodeConfig = PhenomNodeConfig()
     module_version = "1.1.0"
 
+
     # TODO: Add intrinsic location(s)?
 
     def startup_handler(self) -> None:
         """Called to (re)initialize the node. Should be used to open connections to devices or initialize any other resources."""
         # self.init_resource_templates()
         # self.create_resources()
+
+        # TODO: if no address specified: 
+        # ip_address = ppi.FindPhenom(1).ip
 
         # Initialize phenom connection
         self.phenom = ppi.Phenom(
@@ -97,11 +103,13 @@ class PhenomNode(RestNode):
                 instrument_mode = self.phenom.GetInstrumentMode()
                 operational_mode = self.phenom.GetOperationalMode()
                 sem_viewing_mode = self.phenom.GetSemViewingMode()
+                hfw = self.phenom.GetHFW()  # magnification/horizontal field width (hfw) 
 
                 self.node_state = {
                     "instrument_mode": str(instrument_mode),
                     "operational_mode": str(operational_mode),
-                    "sem_viewing_mode": str(sem_viewing_mode)
+                    "sem_viewing_mode": str(sem_viewing_mode),
+                    "hfw": str(hfw),
                 }
             else:
                 self.logger.log_error("Phenom interface is not initialized")
@@ -112,7 +120,7 @@ class PhenomNode(RestNode):
                 f"Error collecting state information in state handler: {e}."
             )
 
-    
+    # === MOVE COMMANDS ===
     @action(name="move_to_NavCam")
     def move_to_nav_cam(
         self
@@ -120,23 +128,6 @@ class PhenomNode(RestNode):
         """Move sample to NavCam."""
         self.phenom.MoveToNavCam()
 
-    @action(name="take_image_NavCam")
-    def take_image_nav_cam(
-        self, 
-    ) -> Annotated[Path, "NavCam image path"]:
-        """Take an image using the NavCam."""
-        # TODO: Add move_to_nav_cam into this function?
-
-        image_path = "C:\\Users\\RPL\\workspace\\phenom_sem_module\\src\\NavCam2.tiff"
-
-        acqCamParams = ppi.CamParams()  # create cam parameters
-        acqCamParams.size = ppi.Size(912,912) # set image resolution
-        acqCamParams.nFrames = 1  # set number of images to acquire
-        acqNavCam = self.phenom.NavCamAcquireImage(acqCamParams)  # take image
-        ppi.Save(acqNavCam, image_path)  # save the image (can use full path)
-
-        # TODO: Test downloading this file from MADSci dashboard.
-        return Path(image_path)
 
     @action(name="move_to_SEM")
     def move_to_sem(
@@ -146,7 +137,114 @@ class PhenomNode(RestNode):
         self.phenom.MoveToSem()  # move sample to SEM
         time.sleep(7)  # wait for auto contrast and brightness
 
-    
+    @action(name="navigate_to")
+    def navigate_to(
+        self, 
+        x: Annotated[float, "x coordinate in meters."] = 0,
+        y: Annotated[float, "y coordinate in meters."] = 0,
+    ) -> None:
+        """Navigate to the specified x, y coordinates on the sample."""
+
+        # TODO: Should the algorithm be an argument?
+        self.phenom.MoveTo(x, y, algorithm = ppi.NavigationAlgorithm.BacklashOnly)
+
+        return None
+
+    @action(name="navigate_by")
+    def navigate_to(
+        self, 
+        x: Annotated[float, "x distance to travel in meters."] = 0,
+        y: Annotated[float, "y distance to travel in meters."] = 0,
+    ) -> None:
+        """Navigate the sample by moving the specified x and y distance from the current location."""
+
+        # TODO: Should the algorithm be an argument?
+        self.phenom.MoveBy(x, y, algorithm = ppi.NavigationAlgorithm.BacklashOnly)
+
+        return None
+
+    # === IMAGE CAPTURE COMMANDS ===
+    @action(name="take_image_NavCam")
+    def take_image_nav_cam(
+        self, 
+        nFrames: Annotated[int,"Number of NavCam image frames to average."] = 16,
+        image_path: Annotated[
+            str | None, 
+            "Path location for saving the image file. Ex. example_image.tiff"
+        ] = None,
+        hfw: Annotated[float, "Horizontal field width (hfw) in meters."] = 10e-3,
+        add_databar: Annotated[bool, "True to add databar to the image, False otherwise."] = False,
+    ) -> Annotated[Path, "NavCam image path"]:
+        """Acquire an image using the NavCam."""
+
+        # TODO: Add move_to_nav_cam into this function?
+
+        # Define image path if not specified
+        if image_path in [None, "None", ""]: 
+            timestamp = int(datetime.now().timestamp())
+            image_path = f"{timestamp}_NavCam.tiff"
+        
+        # Set parameters
+        acqCamParams = ppi.CamParams()  # create cam parameters
+        acqCamParams.size = ppi.Size(912,912) # set image resolution
+        acqCamParams.nFrames = nFrames  # set number of images to acquire
+
+        # Set hfw (magnification)
+        self.phenom.SetHFW(hfw)
+
+        # Take image and set metadata 
+        acqNavCam = self.phenom.NavCamAcquireImage(acqCamParams)  # take image
+        acqNavCam.metadata.displayWidth = 0.5   # TODO: Does this need to be an argument?
+        acqNavCam.metadata.dataBarLabel = "Label"  # TODO: Does this need to be an argument?
+        if add_databar: 
+            acqNavCam = ppi.AddDatabar(acqNavCam)
+
+        # Save and return the image (can use full path)
+        ppi.Save(acqNavCam, image_path)  
+        return Path(image_path)
+
+
+    @action(name="take_image_SEM")
+    def take_image_SEM(
+        self, 
+        image_path: Annotated[
+            str | None, 
+            "Path location for saving the image file. Ex. example_image.tiff"
+        ] = None,
+        nFrames: Annotated[int,"Number of SEM image frames to average."] = 16,
+        hdr: Annotated[bool, "True to use High Dynamic Range mode, False otherwise"] = False,
+        add_databar: Annotated[bool, "True to add databar to the image, False otherwise."] = False
+    ) -> Annotated[Path, "SEM image path"]:
+        "Acquire an image with the SEM."
+
+        # TODO: Which arguments are needed? 
+        
+        # Define image path if not specified
+        if image_path in [None, "None", ""]: 
+            timestamp = int(datetime.now().timestamp())
+            image_path = f"{timestamp}_SEM.tiff"
+
+        self.phenom.SemAutoFocus() # Autofocuses the SEM (which is the same as finding the optimal working distance)
+        self.phenom.SemAutoContrastBrightness()
+
+        # Acquire SEM image
+        acqScanParams = ppi.ScanParams()
+        acqScanParams.size = ppi.Size(1024,1024) # Change to 256 x 256 for SLADS  
+        acqScanParams.detector = ppi.DetectorMode.All
+        acqScanParams.nFrames = nFrames    #16 # number of frames to average for signal to noise improvement.
+        acqScanParams.hdr= hdr    # False # a Boolean to use High Dynamic Range mode
+        acqScanParams.scale = 1.0
+        acq = self.phenom.SemAcquireImage(acqScanParams)
+        acq.metadata.displayWidth = 0.5
+        acq.metadata.dataBarLabel = "Label"
+        if add_databar: 
+            acq = ppi.AddDatabar(acq)
+
+        # Save and return the image
+        ppi.Save(acq, image_path)
+        return Path(image_path)
+
+
 
 if __name__ == "__main__":
     phenom_node = PhenomNode()
