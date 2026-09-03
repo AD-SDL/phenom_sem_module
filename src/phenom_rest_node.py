@@ -28,13 +28,13 @@ class PhenomNodeConfig(RestNodeConfig):
 
     # TODO: Test pulling these from an env
 
-    ip_address: Optional[str] = 'Simulator'
+    phenom_ip_address: Optional[str] = 'Simulator'
     """IP Address of the Phenom SEM"""
     phenom_id: Optional[str] = 'Simulator'  
     """PhenomID of the Phenom SEM"""
-    username: Optional[str] = ''
+    phenom_username: Optional[str] = ''
     """Vendor provided username for the Phenom SEM"""
-    password: Optional[str] = ''
+    phenom_password: Optional[str] = ''
     """Vendor provided password for the Phenom SEM"""
     state_update_interval: Optional[float] = 5.0
     """Interval for updating module state in seconds."""
@@ -48,6 +48,7 @@ class PhenomNode(RestNode):
     config: PhenomNodeConfig = PhenomNodeConfig()
     module_version = "1.1.0"
 
+    
 
     # TODO: Add intrinsic location(s)?
 
@@ -61,9 +62,9 @@ class PhenomNode(RestNode):
 
         # Initialize phenom connection
         self.phenom = ppi.Phenom(
-            self.config.ip_address,
-            self.config.username,
-            self.config.password,
+            self.config.phenom_ip_address,
+            self.config.phenom_username,
+            self.config.phenom_password,
         )
         self.logger.log_info("Phenom SEM connected.")
         time.sleep(1)  # TODO: Is this necessary?
@@ -116,7 +117,7 @@ class PhenomNode(RestNode):
                 return
 
         except Exception as e:
-            self.logger.log_error(
+            self.logger.log_warning(
                 f"Error collecting state information in state handler: {e}."
             )
 
